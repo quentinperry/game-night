@@ -6,6 +6,7 @@ Version mobile (PWA statique, sans build ni dépendance) du jeu coopératif **Ju
 Trois façons de jouer, sans compte :
 
 - **Solo** : tu es toujours le devineur, 3 robots écrivent chacun un indice (sans annulation des doublons). Tu peux demander des **indices supplémentaires** (bouton 💡), dans la limite des indices disponibles pour le mot.
+- **Sélecteur de difficulté** (solo, entre amis et salon en ligne) : **Mixte**, **Facile**, **Moyen** ou **Difficile**. Chaque mot de la banque est tagué avec un niveau (champ `d`) et le paquet de 13 cartes est tiré dans ce niveau uniquement.
 - **Entre amis** : 2 à 7 joueurs sur le même appareil. L'appli indique à qui le passer.
 - **En ligne** : 2 à 7 joueurs, chacun sur son appareil. L'hôte crée un salon et partage un code de
   8 caractères. Les appareils se connectent en WebRTC direct ; la mise en relation passe par le
@@ -44,8 +45,8 @@ Puis « Ajouter à l'écran d'accueil » : l'appli devient installable et foncti
 index.html            structure des écrans + règles
 css/style.css         thème « soirée jeux » : fond nuit violette, cartes crème, indices au feutre
 fonts/                Fredoka + Caveat Brush (woff2 auto-hébergées, licence SIL OFL, voir fonts/OFL.txt)
-js/words.js           banque de 991 mots FR (sélection inspirée des listes Wikipédia « Articles vitaux » niveaux 2-4, mots trop simples du quotidien retirés) + indices d'un mot pour les robots
-js/engine.js          moteur pur (navigateur + Node) : manches, doublons, score, barème, vue publique (anti-fuite du mot)
+js/words.js           banque de 991 mots FR (sélection inspirée des listes Wikipédia « Articles vitaux » niveaux 2-4, mots trop simples du quotidien retirés), champ `d` = difficulté (1 facile, 2 moyen, 3 difficile) + indices d'un mot pour les robots
+js/engine.js          moteur pur (navigateur + Node) : manches, doublons, score, barème, difficultés, vue publique (anti-fuite du mot)
 js/net.js             mode en ligne : WebRTC, mise en relation PeerJS par code de partie
 js/vendor/            bibliothèque PeerJS 1.5.5 embarquée (licence MIT)
 js/app.js             interface : écrans, pass-and-play, solo, en ligne, sauvegarde

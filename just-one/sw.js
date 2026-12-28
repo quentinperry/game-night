@@ -1,5 +1,5 @@
 /* Service worker de Just One mobile : cache local pour jouer hors-ligne. */
-const CACHE = 'just-one-v5';
+const CACHE = 'just-one-v6';
 const ASSETS = [
   './',
   './index.html',

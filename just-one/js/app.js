@@ -19,6 +19,7 @@
   let ui = null;  // état d'interface de la manche en cours
   let setupMode = 'multi';
   let setupCount = 4;
+  let setupDifficulty = 'mixte';
 
   /* ---------- persistance ---------- */
   function save() { if (G) { try { localStorage.setItem(SAVE_KEY, E.serialize(G)); } catch (e) {} } }
@@ -55,6 +56,28 @@
   }
 
   /* ---------- configuration ---------- */
+  function difficultySelectorHtml(label) {
+    return '<div><div class="setup-label">' + (label || 'Difficulté') + '</div>' +
+      '<div class="seg" id="seg-diff">' +
+      '<button type="button" data-d="mixte">Mixte</button>' +
+      '<button type="button" data-d="facile">Facile</button>' +
+      '<button type="button" data-d="moyen">Moyen</button>' +
+      '<button type="button" data-d="difficile">Difficile</button>' +
+      '</div></div>';
+  }
+
+  function wireDifficultySelector() {
+    const seg = $('#seg-diff');
+    if (!seg) return;
+    seg.querySelectorAll('button').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.d === setupDifficulty);
+      b.addEventListener('click', function () {
+        setupDifficulty = b.dataset.d;
+        seg.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x.dataset.d === setupDifficulty); });
+      });
+    });
+  }
+
   function renderSetup() {
     $('#setup-title').textContent = setupMode === 'solo' ? 'Partie solo' : 'Entre amis';
     const body = $('#setup-body');
@@ -64,11 +87,13 @@
         '<p class="setup-note">Chacun joue sur <strong>son appareil</strong>. L’hôte crée un salon et partage le <strong>code</strong>, les autres le rejoignent. Connexion directe entre appareils, sans compte ni serveur de jeu.</p>' +
         '<div><div class="setup-label">Ton pseudo</div>' +
         '<div class="field"><input id="online-name" maxlength="14" value="Joueur" autocomplete="off"></div></div>' +
+        difficultySelectorHtml('Difficulté (choisie par l’hôte)') +
         '<button class="btn btn-primary btn-big" id="btn-create">Créer une partie</button>' +
         '<div style="height:8px"></div>' +
         '<div><div class="setup-label">Rejoindre avec un code</div>' +
         '<div class="field"><input id="online-code" maxlength="8" placeholder="CODE" autocomplete="off" style="text-transform:uppercase;text-align:center;letter-spacing:5px;font-weight:800"></div></div>' +
         '<button class="btn btn-secondary btn-big" id="btn-join">Rejoindre</button>';
+      wireDifficultySelector();
       $('#btn-create').addEventListener('click', function () {
         const name = ($('#online-name').value || 'Joueur').trim() || 'Joueur';
         startOnlineHost(name);
@@ -84,7 +109,9 @@
         '<p class="setup-note">Tu es <strong>toujours le devineur</strong>. À chaque carte, 3 robots écrivent un indice. Trouve le mot mystère en <strong>une seule tentative</strong>.</p>' +
         '<div><div class="setup-label">Ton pseudo</div>' +
         '<div class="field"><input id="solo-name" maxlength="14" value="Toi" autocomplete="off"></div></div>' +
+        difficultySelectorHtml() +
         '<button class="btn btn-primary btn-big" id="btn-start">C’est parti !</button>';
+      wireDifficultySelector();
       $('#btn-start').addEventListener('click', function () {
         const name = ($('#solo-name').value || 'Toi').trim() || 'Toi';
         startGame('solo', [
@@ -104,7 +131,9 @@
         '<button id="step-up" aria-label="plus">+</button>' +
         '</div></div>' +
         '<div><div class="setup-label">Pseudos</div><div class="name-grid" id="name-grid"></div></div>' +
+        difficultySelectorHtml() +
         '<button class="btn btn-primary btn-big" id="btn-start">C’est parti !</button>';
+      wireDifficultySelector();
       const grid = $('#name-grid');
       for (let i = 0; i < setupCount; i++) {
         const d = document.createElement('div');
@@ -137,7 +166,7 @@
   /* ---------- partie ---------- */
   function startGame(mode, players) {
     leaveOnline();
-    G = E.createGame({ mode: mode, players: players, words: WORDS });
+    G = E.createGame({ mode: mode, players: players, words: WORDS, difficulty: setupDifficulty });
     clearSave();
     save();
     ui = newRoundUi();
@@ -168,6 +197,7 @@
     if (!G) { renderHome(); return; }
     $('#stat-card').textContent = 'Carte ' + E.cardNumber(G) + '/' + E.TOTAL_CARDS;
     $('#stat-score').textContent = 'Score ' + G.score;
+    $('#stat-diff').textContent = E.DIFFICULTY_LABELS[G.difficulty] || 'Mixte';
     renderTrack(G.history, E.TOTAL_CARDS, false);
     const chips = $('#players-chips');
     chips.innerHTML = '';
@@ -495,9 +525,9 @@
     alert(reason);
   }
 
-  function lobbyView(isHost, code, players, hostName) {
+  function lobbyView(isHost, code, players, hostName, difficulty) {
     return {
-      phase: 'lobby', code: code, isHost: isHost, you: 0,
+      phase: 'lobby', code: code, isHost: isHost, you: 0, difficulty: difficulty || '',
       players: players.map(function (p) { return { name: p.name }; }),
       hostName: hostName || '', score: 0, cardNumber: 1, totalCards: E.TOTAL_CARDS,
       deckCount: E.TOTAL_CARDS, guesserIndex: 0, clues: [], removedCount: 0,
@@ -508,7 +538,7 @@
   function startOnlineHost(name) {
     leaveOnline();
     const code = E.makeRoomCode();
-    hostState = { players: [{ id: 'host', name: name }], G: null, phase: 'lobby', pending: {} };
+    hostState = { players: [{ id: 'host', name: name }], G: null, phase: 'lobby', pending: {}, difficulty: setupDifficulty };
     net = new window.JustOneNet.GameNet({
       code: code, name: name, isHost: true,
       onView: function (v) { myView = v; renderOnline(); },
@@ -533,7 +563,7 @@
       onStatus: function () { if (hostState && hostState.phase === 'lobby') renderOnline(); },
       onError: function (m) { leaveOnline(); alert(m); renderHome(); }
     });
-    myView = lobbyView(true, code, hostState.players, name);
+    myView = lobbyView(true, code, hostState.players, name, hostState.difficulty);
     show('screen-game');
     renderOnline();
   }
@@ -578,7 +608,7 @@
   function hostStart() {
     const hs = hostState;
     if (!hs || (hs.phase !== 'lobby' && hs.phase !== 'end') || hs.players.length < 2) return;
-    hs.G = E.createGame({ mode: 'multi', players: hs.players.map(function (p) { return { name: p.name }; }), words: WORDS });
+    hs.G = E.createGame({ mode: 'multi', players: hs.players.map(function (p) { return { name: p.name }; }), words: WORDS, difficulty: hs.difficulty || 'mixte' });
     hs.phase = 'clues';
     resetPending();
     hostBroadcast();
@@ -591,7 +621,7 @@
     hs.players.forEach(function (p, i) {
       let view;
       if (!g) {
-        view = lobbyView(i === 0, net.code, hs.players, hs.players[0].name);
+        view = lobbyView(i === 0, net.code, hs.players, hs.players[0].name, hs.difficulty);
         view.you = i;
       } else {
         view = E.publicState(g, hs.phase, i, {
@@ -648,6 +678,8 @@
     const inLobby = v.phase === 'lobby' || v.phase === 'joining';
     $('#stat-card').textContent = inLobby ? 'Salon ' + (v.code || '') : 'Carte ' + v.cardNumber + '/' + v.totalCards;
     $('#stat-score').textContent = 'Score ' + v.score;
+    const sd = $('#stat-diff');
+    if (sd) sd.textContent = v.difficulty ? (E.DIFFICULTY_LABELS[v.difficulty] || 'Mixte') : '';
     renderTrack(v.history, v.totalCards, inLobby);
     const chips = $('#players-chips');
     chips.innerHTML = '';

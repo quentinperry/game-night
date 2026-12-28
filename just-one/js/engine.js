@@ -9,6 +9,14 @@
 
   const TOTAL_CARDS = 13;
 
+  // Niveaux de difficulté : 'mixte' = toute la banque, sinon niveau 1/2/3 (champ d du mot).
+  const DIFFICULTIES = { mixte: 0, facile: 1, moyen: 2, difficile: 3 };
+  const DIFFICULTY_LABELS = { mixte: 'Mixte', facile: 'Facile', moyen: 'Moyen', difficile: 'Difficile' };
+
+  function difficultyLevel(key) {
+    return Object.prototype.hasOwnProperty.call(DIFFICULTIES, key) ? DIFFICULTIES[key] : 0;
+  }
+
   const RATINGS = [
     { min: 13, emoji: '🏆', label: 'Score parfait !' },
     { min: 12, emoji: '🤩', label: 'Incroyable !' },
@@ -60,9 +68,16 @@
     return playerCount <= 3 ? 2 : 1;
   }
 
-  function buildDeck(words, rng, count) {
+  function buildDeck(words, rng, count, difficulty) {
     const n = Math.min(count || TOTAL_CARDS, words.length);
-    return shuffle(words, rng).slice(0, n);
+    const level = difficultyLevel(difficulty);
+    let pool = words;
+    if (level > 0) {
+      const filtered = words.filter(function (w) { return (w.d | 0) === level; });
+      // Repli sur toute la banque si le niveau n'a pas assez de mots pour remplir le paquet.
+      if (filtered.length >= n) pool = filtered;
+    }
+    return shuffle(pool, rng).slice(0, n);
   }
 
   function createGame(options) {
@@ -77,10 +92,12 @@
     });
     if (players.length < 2) throw new Error('Il faut au moins 2 joueurs.');
     const mode = opts.mode === 'solo' ? 'solo' : 'multi';
+    const difficulty = difficultyLevel(opts.difficulty) > 0 ? opts.difficulty : 'mixte';
     return {
       mode: mode,
       players: players,
-      deck: buildDeck(words, rng, TOTAL_CARDS).map(function (w) { return { w: w.w, c: (w.c || []).slice() }; }),
+      difficulty: difficulty,
+      deck: buildDeck(words, rng, TOTAL_CARDS, difficulty).map(function (w) { return { w: w.w, c: (w.c || []).slice() }; }),
       guesserIndex: 0,
       cluesPerGiver: mode === 'solo' ? 1 : cluesPerGiver(players.length),
       score: 0,
@@ -221,6 +238,7 @@
     return {
       phase: phase,
       word: (card && !isGuesser && phase !== 'result') ? card.w : null,
+      difficulty: state.difficulty || 'mixte',
       code: opts.code || '',
       players: state.players.map(function (p) { return { name: p.name }; }),
       you: forPlayerIndex,
@@ -270,6 +288,7 @@
   function serialize(state) {
     return JSON.stringify({
       mode: state.mode,
+      difficulty: state.difficulty || 'mixte',
       players: state.players,
       deck: state.deck.map(function (c) { return c.w; }),
       guesserIndex: state.guesserIndex,
@@ -287,6 +306,7 @@
     (words || []).forEach(function (w) { byWord[w.w] = w; });
     return {
       mode: data.mode,
+      difficulty: data.difficulty || 'mixte',
       players: data.players,
       deck: (data.deck || []).map(function (w) {
         const full = byWord[w];
@@ -303,6 +323,9 @@
 
   return {
     TOTAL_CARDS: TOTAL_CARDS,
+    DIFFICULTIES: DIFFICULTIES,
+    DIFFICULTY_LABELS: DIFFICULTY_LABELS,
+    difficultyLevel: difficultyLevel,
     RATINGS: RATINGS,
     ratingFor: ratingFor,
     normalize: normalize,
