@@ -1,11 +1,12 @@
 /* Service worker de Just One mobile : cache local pour jouer hors-ligne. */
-const CACHE = 'just-one-v4';
+const CACHE = 'just-one-v5';
 const ASSETS = [
   './',
   './index.html',
   './css/style.css',
   './js/words.js',
   './js/engine.js',
+  './js/vendor/peerjs.min.js',
   './js/net.js',
   './js/app.js',
   './manifest.webmanifest',
@@ -34,10 +35,11 @@ self.addEventListener('activate', function (event) {
 
 self.addEventListener('fetch', function (event) {
   if (event.request.method !== 'GET') return;
+  if (new URL(event.request.url).origin !== self.location.origin) return;
   // Réseau d'abord, cache en secours : les mises à jour sont vues tout de suite, et le jeu reste jouable hors-ligne.
   event.respondWith(
     fetch(event.request).then(function (resp) {
-      if (resp && resp.ok && new URL(event.request.url).origin === self.location.origin) {
+      if (resp && resp.ok) {
         const copy = resp.clone();
         caches.open(CACHE).then(function (c) { c.put(event.request, copy); });
       }
