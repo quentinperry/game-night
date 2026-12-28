@@ -1,26 +1,20 @@
 /* Couche réseau du mode en ligne : WebRTC (data channel) entre appareils,
-   avec signalisation via le relais HTTP public ntfy.sh (aucune clé, aucun serveur perso).
-   Le code de partie sert de nom de topic : "just-one-v1-<code>".
+   avec mise en relation par le serveur public PeerJS (js/vendor/peerjs.min.js).
+   Le code de partie donne l'identifiant de l'hôte : "just-one-v1-<code>".
    L'hôte fait autorité sur l'état du jeu ; les clients envoient des actions. */
 (function (root, factory) {
-  const api = factory();
+  const api = factory(root);
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.JustOneNet = api;
-})(typeof self !== 'undefined' ? self : globalThis, function () {
+})(typeof self !== 'undefined' ? self : globalThis, function (root) {
   'use strict';
 
-  // Surchargeable (tests, relais auto-hébergé) via window.JUST_ONE_SIGNAL_BASE.
-  const SIGNAL_BASE = (typeof self !== 'undefined' && self.JUST_ONE_SIGNAL_BASE) || 'https://ntfy.sh/';
   const APP_PREFIX = 'just-one-v1';
   const MAX_PLAYERS = 7;
-  const GATHER_TIMEOUT = 4000;   // attente max des candidats ICE avant d'envoyer l'offre / la réponse
-  const STALE_PEER_MS = 10000;   // une connexion non ouverte après ce délai est relancée
-  const RTC_CONFIG = {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' }
-    ]
-  };
+  const RETRY_MS = 2000;          // pause entre deux tentatives (serveur ou salon)
+  const ATTEMPT_MS = 15000;       // une connexion non ouverte après ce délai est relancée
+  const JOIN_TIMEOUT_MS = 90000;  // laisse à l'hôte le temps de revenir après avoir envoyé le code
+  const FLUSH_MS = 300;           // délai pour que le dernier message parte avant la fermeture
 
   function randomId(len) {
     const A = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -29,224 +23,241 @@
     return s;
   }
 
-  function topicFor(code) {
-    return APP_PREFIX + '-' + String(code || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+  function hostIdFor(code) {
+    return APP_PREFIX + '-' + String(code || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
+  function cleanName(name) {
+    return String(name || 'Joueur').slice(0, 14);
+  }
+
+  /* onStatus(statut) :
+     - hôte : 'connecting' (serveur injoignable pour l'instant) ou 'open' (le salon peut être rejoint) ;
+     - invité : 'connecting', 'searching' (salon introuvable pour l'instant) ou 'linking' (connexion directe difficile). */
   function GameNet(opts) {
+    const self = this;
+    const noop = function () {};
     this.code = opts.code;
-    this.name = String(opts.name || 'Joueur').slice(0, 14);
+    this.name = cleanName(opts.name);
     this.isHost = !!opts.isHost;
-    this.onView = opts.onView || function () {};
-    this.onAction = opts.onAction || function () {};
-    this.onPeerJoin = opts.onPeerJoin || function () {};
-    this.onPeerLeave = opts.onPeerLeave || function () {};
-    this.onAborted = opts.onAborted || function () {};
-    this.onError = opts.onError || function () {};
-    this.id = randomId(10);
-    this.topic = topicFor(this.code);
-    this.pcs = {};
-    this.dcs = {};
-    this.names = {};
-    this.hostDc = null;
+    this.onView = opts.onView || noop;
+    this.onAction = opts.onAction || noop;
+    this.onPeerJoin = opts.onPeerJoin || noop;
+    this.onPeerLeave = opts.onPeerLeave || noop;
+    this.onAborted = opts.onAborted || noop;
+    this.onError = opts.onError || noop;
+    this.onStatus = opts.onStatus || noop;
+    this.hostId = hostIdFor(this.code);
+    this.id = this.isHost ? this.hostId : APP_PREFIX + '-joueur-' + randomId(16);
+    this.token = randomId(16);    // constant : permet de reprendre le même identifiant après une coupure
+    this.peer = null;
+    this.conns = {};              // hôte : joueurs acceptés, par identifiant
+    this.hostConn = null;         // invité : connexion vers l'hôte
     this.connected = false;
-    this.es = null;
-    this._helloTimer = null;
-    this._joinTimer = null;
     this.closed = false;
-    this._start();
+    this.status = 'connecting';
+    this._retryTimer = null;
+    this._attemptTimer = null;
+    this._joinTimer = null;
+
+    // Un téléphone coupe la liaison au serveur quand le navigateur passe en arrière-plan
+    // (par exemple pour envoyer le code) : on la rétablit au retour.
+    this._onVisible = function () {
+      if (root.document && root.document.visibilityState === 'visible') self._refresh();
+    };
+    this._onOnline = function () { self._refresh(); };
+    if (root.document) root.document.addEventListener('visibilitychange', this._onVisible);
+    if (root.addEventListener) root.addEventListener('online', this._onOnline);
+
+    if (!this.isHost) {
+      this._joinTimer = setTimeout(function () {
+        self._fail(self.status === 'linking'
+          ? 'Salon trouvé, mais la connexion directe entre les appareils est impossible. Essayez de vous mettre sur le même Wi-Fi.'
+          : self.status === 'searching'
+            ? 'Salon introuvable. Vérifie le code et que l’hôte a bien le jeu ouvert à l’écran.'
+            : 'Serveur de mise en relation injoignable. Vérifie ta connexion et réessaie.');
+      }, JOIN_TIMEOUT_MS);
+    }
+    this._connectServer();
   }
 
-  // Publie un message de signalisation ; réessaie si le relais refuse (limite de débit) ou ne répond pas.
-  GameNet.prototype._publish = function (msg, attempt) {
+  GameNet.prototype._setStatus = function (status) {
+    if (this.closed || this.status === status) return;
+    this.status = status;
+    this.onStatus(status);
+  };
+
+  GameNet.prototype._fail = function (message) {
+    if (this.closed) return;
+    this.close();
+    this.onError(message);
+  };
+
+  /* ---------- liaison au serveur de mise en relation ---------- */
+
+  GameNet.prototype._connectServer = function () {
     const self = this;
-    attempt = attempt || 0;
-    msg.from = this.id;
-    return fetch(SIGNAL_BASE + this.topic, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      body: JSON.stringify(msg)
-    }).then(function (r) {
-      if (!r.ok) throw new Error('http ' + r.status);
-    }).catch(function () {
-      if (attempt < 3 && !self.closed) setTimeout(function () { self._publish(msg, attempt + 1); }, 1500 * (attempt + 1));
+    if (this.closed) return;
+    clearTimeout(this._retryTimer);
+    this._retryTimer = null;
+    if (this.peer && !this.peer.destroyed) {
+      if (this.peer.disconnected) this.peer.reconnect();
+      return;
+    }
+    if (!root.Peer) { setTimeout(function () { self._fail('Le mode en ligne n’a pas pu se charger. Recharge la page.'); }, 0); return; }
+    // Surchargeable (tests, serveur auto-hébergé) via window.JUST_ONE_PEER_OPTIONS.
+    const peer = new root.Peer(this.id, Object.assign({ debug: 0, token: this.token }, root.JUST_ONE_PEER_OPTIONS));
+    this.peer = peer;
+    peer.on('open', function () {
+      if (self.isHost) self._setStatus('open');
+      else self._joinHost();
+    });
+    peer.on('connection', function (conn) { self._onGuest(conn); });
+    // Les connexions directes déjà ouvertes survivent à la perte du serveur.
+    peer.on('disconnected', function () {
+      if (self.isHost) self._setStatus('connecting');
+      self._retryServer();
+    });
+    peer.on('error', function (err) {
+      if (self.closed) return;
+      const type = err && err.type;
+      if (type === 'browser-incompatible') { self._fail('Ce navigateur ne permet pas de jouer en ligne.'); return; }
+      if (type === 'peer-unavailable') {
+        if (!self.isHost && !self.connected) { self._setStatus('searching'); self._retryJoin(); }
+        return;
+      }
+      self._retryServer();
     });
   };
 
-  // Attend la fin de la collecte ICE : l'offre/la réponse contient alors tous les candidats
-  // et on évite d'envoyer une rafale de messages (ordre non garanti, limite de débit du relais).
-  function whenGathered(pc) {
-    return new Promise(function (resolve) {
-      if (pc.iceGatheringState === 'complete') return resolve();
-      const done = function () { clearTimeout(t); pc.removeEventListener('icegatheringstatechange', check); resolve(); };
-      const check = function () { if (pc.iceGatheringState === 'complete') done(); };
-      const t = setTimeout(done, GATHER_TIMEOUT);
-      pc.addEventListener('icegatheringstatechange', check);
+  GameNet.prototype._retryServer = function () {
+    const self = this;
+    if (this.closed || this.connected || this._retryTimer) return;
+    this._retryTimer = setTimeout(function () { self._retryTimer = null; self._connectServer(); }, RETRY_MS);
+  };
+
+  // La liaison peut être morte sans que le navigateur l'ait signalé : on la rouvre d'office.
+  GameNet.prototype._refresh = function () {
+    if (this.closed || this.connected || !this.peer) return;
+    if (this.peer.open && !this.peer.disconnected) this.peer.disconnect();
+    this._connectServer();
+  };
+
+  /* ---------- côté invité ---------- */
+
+  GameNet.prototype._joinHost = function () {
+    const self = this;
+    if (this.closed || this.connected || !this.peer || !this.peer.open) return;
+    clearTimeout(this._attemptTimer);
+    this._dropHostConn();
+    const conn = this.peer.connect(this.hostId, { serialization: 'json', metadata: { name: this.name } });
+    if (!conn) { this._retryJoin(); return; }
+    this.hostConn = conn;
+    this._attemptTimer = setTimeout(function () { self._setStatus('linking'); self._joinHost(); }, ATTEMPT_MS);
+    conn.on('open', function () {
+      if (self.closed || self.hostConn !== conn) return;
+      self.connected = true;
+      clearTimeout(self._attemptTimer);
+      clearTimeout(self._joinTimer);
     });
-  }
-
-  GameNet.prototype._start = function () {
-    const self = this;
-    // /sse : flux Server-Sent Events de ntfy (/json n'est pas un flux EventSource). since=30s rattrape un message publié juste avant l'abonnement.
-    this.es = new EventSource(SIGNAL_BASE + this.topic + '/sse?since=30s');
-    this.es.addEventListener('message', function (ev) {
-      let m;
-      try { m = JSON.parse(JSON.parse(ev.data).message); } catch (e) { return; }
-      if (!m || m.from === self.id) return;
-      self._onSignal(m);
-    });
-    if (this.isHost) {
-      return;
-    }
-    const sendHello = function () { self._publish({ type: 'hello', name: self.name }); };
-    if (this.es.readyState === 1) sendHello();
-    else this.es.addEventListener('open', sendHello, { once: true });
-    this._helloTimer = setInterval(function () { if (!self.connected) sendHello(); }, 3000);
-    this._joinTimer = setTimeout(function () {
-      if (!self.connected) {
-        self.onError('Code introuvable ou salon injoignable. Vérifie le code et réessaie.');
-        self.close();
-      }
-    }, 20000);
-  };
-
-  GameNet.prototype._onSignal = function (m) {
-    const self = this;
-    if (m.type === 'bye') {
-      if (!this.isHost) { this.onAborted('L’hôte a quitté la partie.'); this.close(); }
-      return;
-    }
-    if (m.type === 'hello') {
-      if (!this.isHost) return;
-      if (Object.keys(this.dcs).length >= MAX_PLAYERS - 1) { this._publish({ type: 'full', to: m.from }); return; }
-      this.names[m.from] = String(m.name || 'Joueur').slice(0, 14);
-      const old = this.pcs[m.from];
-      if (old) {
-        const open = this.dcs[m.from] && this.dcs[m.from].readyState === 'open';
-        if (open || Date.now() - old._born < STALE_PEER_MS) return;
-        this._dropPeer(m.from);   // offre perdue ou connexion bloquée : on recommence
-      }
-      this._makeOffer(m.from);
-      return;
-    }
-    if (m.type === 'full') {
-      if (m.to === this.id) { this.onError('Cette partie est complète (' + MAX_PLAYERS + ' joueurs max).'); this.close(); }
-      return;
-    }
-    if (m.type === 'offer') {
-      if (this.isHost || m.to !== this.id) return;
-      this._acceptOffer(m);
-      return;
-    }
-    if (m.type === 'answer') {
-      if (!this.isHost || m.to !== this.id) return;
-      const pc = this.pcs[m.from];
-      if (pc && !pc._answered) {
-        pc._answered = true;
-        pc.setRemoteDescription(new RTCSessionDescription(m.sdp)).catch(function () {});
-      }
-      return;
-    }
-  };
-
-  GameNet.prototype._makeOffer = function (peerId) {
-    const self = this;
-    if (this.pcs[peerId]) return;
-    const pc = new RTCPeerConnection(RTC_CONFIG);
-    pc._born = Date.now();
-    this.pcs[peerId] = pc;
-    const dc = pc.createDataChannel('game');
-    this.dcs[peerId] = dc;
-    this._wireDc(dc, peerId);
-    pc.createOffer()
-      .then(function (offer) { return pc.setLocalDescription(offer); })
-      .then(function () { return whenGathered(pc); })
-      .then(function () { self._publish({ type: 'offer', to: peerId, sdp: pc.localDescription }); })
-      .catch(function () { self._dropPeer(peerId); });
-  };
-
-  GameNet.prototype._acceptOffer = function (m) {
-    const self = this;
-    const old = this.pcs[m.from];
-    if (old) {
-      if (this.connected || old._offer === m.sdp.sdp) return;   // offre déjà traitée (relecture)
-      try { old.close(); } catch (e) {}                          // nouvelle offre de l'hôte : on repart
-    }
-    const pc = new RTCPeerConnection(RTC_CONFIG);
-    pc._offer = m.sdp.sdp;
-    this.pcs[m.from] = pc;
-    pc.ondatachannel = function (e) {
-      self.dcs[m.from] = e.channel;
-      self._wireDc(e.channel, m.from);
-    };
-    pc.setRemoteDescription(new RTCSessionDescription(m.sdp))
-      .then(function () { return pc.createAnswer(); })
-      .then(function (answer) { return pc.setLocalDescription(answer); })
-      .then(function () { return whenGathered(pc); })
-      .then(function () { self._publish({ type: 'answer', to: m.from, sdp: pc.localDescription }); })
-      .catch(function () { self._dropPeer(m.from); });
-  };
-
-  GameNet.prototype._wireDc = function (dc, peerId) {
-    const self = this;
-    if (!this.isHost) this.hostDc = dc;
-    dc.onopen = function () {
-      if (self.isHost) {
-        self.onPeerJoin(peerId, self.names[peerId] || 'Joueur');
-      } else {
-        self.connected = true;
-        clearInterval(self._helloTimer);
-        clearTimeout(self._joinTimer);
-        dc.send(JSON.stringify({ t: 'hello', name: self.name }));
-      }
-    };
-    dc.onmessage = function (ev) {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    conn.on('data', function (msg) {
+      if (self.closed || self.hostConn !== conn || !msg) return;
       if (msg.t === 'view') self.onView(msg.view);
-      else if (msg.t === 'aborted') self.onAborted(msg.reason || 'Partie interrompue.');
+      else if (msg.t === 'aborted') { self.close(); self.onAborted(msg.reason || 'Partie interrompue.'); }
       else if (msg.t === 'error') self.onError(msg.message || 'Erreur.');
-      else self.onAction(peerId, msg);
-    };
-    dc.onclose = function () { self._dropPeer(peerId); };
+    });
+    conn.on('close', function () {
+      if (self.closed || self.hostConn !== conn) return;
+      if (self.connected) { self.close(); self.onAborted('La connexion avec l’hôte est perdue.'); }
+      else self._retryJoin();
+    });
+    conn.on('error', function (err) {
+      if (self.closed || self.hostConn !== conn || self.connected) return;
+      if (err && err.type === 'negotiation-failed') self._setStatus('linking');
+      self._retryJoin();
+    });
   };
 
-  GameNet.prototype._dropPeer = function (peerId) {
-    const had = !!this.dcs[peerId];
-    if (this.pcs[peerId]) { try { this.pcs[peerId].close(); } catch (e) {} delete this.pcs[peerId]; }
-    delete this.dcs[peerId];
-    delete this.names[peerId];
-    if (had && this.isHost) this.onPeerLeave(peerId);
+  GameNet.prototype._retryJoin = function () {
+    const self = this;
+    if (this.closed || this.connected) return;
+    clearTimeout(this._attemptTimer);
+    this._attemptTimer = setTimeout(function () { self._joinHost(); }, RETRY_MS);
   };
+
+  GameNet.prototype._dropHostConn = function () {
+    const old = this.hostConn;
+    this.hostConn = null;
+    if (old) { try { old.close(); } catch (e) {} }
+  };
+
+  /* ---------- côté hôte ---------- */
+
+  GameNet.prototype._onGuest = function (conn) {
+    const self = this;
+    if (!this.isHost || this.closed) { conn.close(); return; }
+    conn.on('open', function () {
+      if (self.closed) return;
+      if (Object.keys(self.conns).length >= MAX_PLAYERS - 1) {
+        self._sayGoodbye(conn, 'Cette partie est complète (' + MAX_PLAYERS + ' joueurs max).');
+        return;
+      }
+      self.conns[conn.peer] = conn;
+      self.onPeerJoin(conn.peer, cleanName(conn.metadata && conn.metadata.name));
+    });
+    conn.on('data', function (msg) {
+      if (msg && self.conns[conn.peer] === conn) self.onAction(conn.peer, msg);
+    });
+    conn.on('close', function () {
+      if (self.conns[conn.peer] !== conn) return;   // jamais accepté, ou refusé
+      delete self.conns[conn.peer];
+      if (!self.closed) self.onPeerLeave(conn.peer);
+    });
+    conn.on('error', function () {});
+  };
+
+  GameNet.prototype._sayGoodbye = function (conn, reason) {
+    try { conn.send({ t: 'aborted', reason: reason }); } catch (e) {}
+    setTimeout(function () { try { conn.close(); } catch (e) {} }, FLUSH_MS);
+  };
+
+  // Refuse un joueur qui vient d'arriver : il ne compte pas comme un départ.
+  GameNet.prototype.refuse = function (peerId, reason) {
+    const conn = this.conns[peerId];
+    if (!conn) return;
+    delete this.conns[peerId];
+    this._sayGoodbye(conn, reason);
+  };
+
+  GameNet.prototype.sendTo = function (peerId, msg) {
+    const conn = this.conns[peerId];
+    if (conn && conn.open) { try { conn.send(msg); } catch (e) {} }
+  };
+
+  /* ---------- commun ---------- */
 
   GameNet.prototype.send = function (msg) {
-    const data = JSON.stringify(msg);
-    if (this.isHost) {
-      Object.keys(this.dcs).forEach(function (id) {
-        const dc = this.dcs[id];
-        if (dc.readyState === 'open') dc.send(data);
-      }, this);
-    } else if (this.hostDc && this.hostDc.readyState === 'open') {
-      this.hostDc.send(data);
-    }
+    if (this.isHost) Object.keys(this.conns).forEach(function (id) { this.sendTo(id, msg); }, this);
+    else if (this.hostConn && this.hostConn.open) this.hostConn.send(msg);
   };
 
-  GameNet.prototype.close = function () {
+  GameNet.prototype.close = function (reason) {
+    if (this.closed) return;
+    if (this.isHost) this.send({ t: 'aborted', reason: reason || 'L’hôte a quitté la partie.' });
     this.closed = true;
-    if (this.isHost) this._publish({ type: 'bye' });
-    clearInterval(this._helloTimer);
+    clearTimeout(this._retryTimer);
+    clearTimeout(this._attemptTimer);
     clearTimeout(this._joinTimer);
-    const self = this;
-    Object.keys(this.pcs).forEach(function (id) { try { self.pcs[id].close(); } catch (e) {} });
-    if (this.es) { try { this.es.close(); } catch (e) {} }
-    this.pcs = {};
-    this.dcs = {};
+    if (root.document) root.document.removeEventListener('visibilitychange', this._onVisible);
+    if (root.removeEventListener) root.removeEventListener('online', this._onOnline);
+    const peer = this.peer;
+    if (peer) setTimeout(function () { try { peer.destroy(); } catch (e) {} }, this.isHost ? FLUSH_MS : 0);
+    this.conns = {};
   };
 
   return {
     GameNet: GameNet,
-    topicFor: topicFor,
-    SIGNAL_BASE: SIGNAL_BASE,
+    hostIdFor: hostIdFor,
     MAX_PLAYERS: MAX_PLAYERS
   };
 });

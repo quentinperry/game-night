@@ -8,8 +8,8 @@ Trois façons de jouer, sans compte :
 - **Solo** : tu es toujours le devineur, 3 robots écrivent chacun un indice (sans annulation des doublons).
 - **Entre amis** : 2 à 7 joueurs sur le même appareil. L'appli indique à qui le passer.
 - **En ligne** : 2 à 7 joueurs, chacun sur son appareil. L'hôte crée un salon et partage un code de
-  8 caractères. Les appareils se connectent en WebRTC direct ; la signalisation passe par le relais
-  public ntfy.sh. L'hôte fait autorité : le mot en cours n'est jamais envoyé aux clients et le
+  8 caractères. Les appareils se connectent en WebRTC direct ; la mise en relation passe par le
+  serveur public PeerJS (0.peerjs.com, gratuit, sans garantie de disponibilité). L'hôte fait autorité : le mot en cours n'est jamais envoyé aux clients et le
   devineur ne reçoit pas les indices annulés.
 
 ## Règles implémentées
@@ -46,7 +46,8 @@ css/style.css         thème « soirée jeux » : fond nuit violette, cartes cr�
 fonts/                Fredoka + Caveat Brush (woff2 auto-hébergées, licence SIL OFL, voir fonts/OFL.txt)
 js/words.js           banque de 573 mots FR (sélection inspirée des listes Wikipédia « Articles vitaux » niveaux 2-3, mots trop simples du quotidien retirés) + indices d'un mot pour les robots
 js/engine.js          moteur pur (navigateur + Node) : manches, doublons, score, barème, vue publique (anti-fuite du mot)
-js/net.js             mode en ligne : WebRTC + signalisation ntfy.sh par code de partie
+js/net.js             mode en ligne : WebRTC, mise en relation PeerJS par code de partie
+js/vendor/            bibliothèque PeerJS 1.5.5 embarquée (licence MIT)
 js/app.js             interface : écrans, pass-and-play, solo, en ligne, sauvegarde
 manifest.webmanifest  + icon.svg + sw.js   packaging PWA / hors-ligne
 tests/                tests Node du moteur et de la banque de mots

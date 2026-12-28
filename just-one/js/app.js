@@ -465,8 +465,10 @@
   }
 
   function abortOnline(reason) {
-    if (net) net.send({ t: 'aborted', reason: reason });
-    setTimeout(function () { leaveOnline(); alert(reason); renderHome(); }, 300);
+    if (net) net.close(reason);   // prévient les autres joueurs
+    leaveOnline();
+    renderHome();
+    alert(reason);
   }
 
   function lobbyView(isHost, code, players, hostName) {
@@ -482,7 +484,7 @@
   function startOnlineHost(name) {
     leaveOnline();
     const code = E.makeRoomCode();
-    hostState = { players: [{ id: 'host', name: name, dc: null }], G: null, phase: 'lobby', pending: {} };
+    hostState = { players: [{ id: 'host', name: name }], G: null, phase: 'lobby', pending: {} };
     net = new window.JustOneNet.GameNet({
       code: code, name: name, isHost: true,
       onView: function (v) { myView = v; renderOnline(); },
@@ -491,12 +493,10 @@
         const hs = hostState;
         if (!hs) return;
         if (hs.phase !== 'lobby') {
-          const dc = net.dcs[peerId];
-          if (dc && dc.readyState === 'open') dc.send(JSON.stringify({ t: 'aborted', reason: 'Partie déjà en cours.' }));
-          net._dropPeer(peerId);
+          net.refuse(peerId, 'Partie déjà en cours.');
           return;
         }
-        hs.players.push({ id: peerId, name: pname, dc: net.dcs[peerId] || null });
+        hs.players.push({ id: peerId, name: pname });
         hostBroadcast();
       },
       onPeerLeave: function (peerId) {
@@ -506,8 +506,8 @@
         if (hs.phase === 'lobby' || !hs.G) hostBroadcast();
         else abortOnline('Un joueur a quitté la partie.');
       },
-      onAborted: function () {},
-      onError: function (m) { alert(m); }
+      onStatus: function () { if (hostState && hostState.phase === 'lobby') renderOnline(); },
+      onError: function (m) { leaveOnline(); alert(m); renderHome(); }
     });
     myView = lobbyView(true, code, hostState.players, name);
     show('screen-game');
@@ -519,13 +519,12 @@
     net = new window.JustOneNet.GameNet({
       code: code, name: name, isHost: false,
       onView: function (v) { myView = v; show('screen-game'); renderOnline(); },
-      onAction: function () {},
-      onPeerJoin: function () {},
-      onPeerLeave: function () {},
+      onStatus: function () { if (myView && myView.phase === 'joining') renderOnline(); },
       onAborted: function (reason) { leaveOnline(); alert(reason); renderHome(); },
       onError: function (m) { leaveOnline(); alert(m); renderHome(); }
     });
     myView = lobbyView(false, code, [{ name: name }], '');
+    myView.phase = 'joining';   // le salon ne s'affiche qu'une fois l'hôte joint
     show('screen-game');
     renderOnline();
   }
@@ -554,7 +553,7 @@
 
   function hostStart() {
     const hs = hostState;
-    if (!hs || hs.phase !== 'lobby' || hs.players.length < 2) return;
+    if (!hs || (hs.phase !== 'lobby' && hs.phase !== 'end') || hs.players.length < 2) return;
     hs.G = E.createGame({ mode: 'multi', players: hs.players.map(function (p) { return { name: p.name }; }), words: WORDS });
     hs.phase = 'clues';
     resetPending();
@@ -580,10 +579,8 @@
           code: net.code
         });
       }
-      if (p.dc && p.dc.readyState === 'open') {
-        try { p.dc.send(JSON.stringify({ t: 'view', view: view })); } catch (e) {}
-      }
       if (i === 0) myView = view;
+      else net.sendTo(p.id, { t: 'view', view: view });
     });
     renderOnline();
   }
@@ -597,8 +594,7 @@
     if (msg.t === 'clue' && hs.phase === 'clues' && (hs.pending[idx] || 0) > 0) {
       const r = E.addClue(g, idx, msg.text);
       if (!r.ok) {
-        const p = hs.players[idx];
-        if (p.dc && p.dc.readyState === 'open') p.dc.send(JSON.stringify({ t: 'error', message: r.error }));
+        net.sendTo(peerId, { t: 'error', message: r.error });
         return;
       }
       hs.pending[idx]--;
@@ -625,7 +621,7 @@
     const v = myView;
     if (!v) return;
     show('screen-game');
-    const inLobby = v.phase === 'lobby';
+    const inLobby = v.phase === 'lobby' || v.phase === 'joining';
     $('#stat-card').textContent = inLobby ? 'Salon ' + (v.code || '') : 'Carte ' + v.cardNumber + '/' + v.totalCards;
     $('#stat-score').textContent = 'Score ' + v.score;
     renderTrack(v.history, v.totalCards, inLobby);
@@ -640,11 +636,31 @@
     });
     const body = $('#game-body');
     body.innerHTML = '';
+    if (v.phase === 'joining') return renderOnlineJoining(body, v);
     if (v.phase === 'lobby') return renderOnlineLobby(body, v);
     if (v.phase === 'clues') return renderOnlineClues(body, v);
     if (v.phase === 'guess') return renderOnlineGuess(body, v);
     if (v.phase === 'result') return renderOnlineResult(body, v);
     if (v.phase === 'end') return renderOnlineEnd(body, v);
+  }
+
+  function renderOnlineJoining(body, v) {
+    const status = net ? net.status : 'connecting';
+    const p = panel(
+      '<div class="eyes">🌐</div><h2>Connexion au salon</h2>' +
+      '<div class="room-code">' + esc(v.code) + '</div>' +
+      '<p id="online-status">' + (
+        status === 'searching' ? 'Salon introuvable pour l’instant. Vérifie le code et demande à l’hôte de garder le jeu ouvert à l’écran. Nouvel essai en cours…'
+          : status === 'linking' ? 'Salon trouvé, mais la connexion entre les appareils est difficile. Nouvel essai en cours…'
+            : 'Recherche de l’hôte…') + '</p>'
+    );
+    const b = document.createElement('button');
+    b.className = 'btn btn-ghost';
+    b.id = 'online-cancel';
+    b.textContent = 'Annuler';
+    b.addEventListener('click', function () { leaveOnline(); renderHome(); });
+    p.appendChild(b);
+    body.appendChild(p);
   }
 
   function renderOnlineLobby(body, v) {
@@ -673,7 +689,8 @@
     });
     p.appendChild(list);
     const note = document.createElement('p');
-    note.textContent = v.players.length < 2 ? 'En attente d’autres joueurs (2 à 7).' : '';
+    note.textContent = v.isHost && net && net.status !== 'open' ? 'Ouverture du salon… Les autres joueurs ne peuvent pas encore entrer.'
+      : v.players.length < 2 ? 'En attente d’autres joueurs (2 à 7).' : '';
     p.appendChild(note);
     if (v.isHost) {
       const b = document.createElement('button');
