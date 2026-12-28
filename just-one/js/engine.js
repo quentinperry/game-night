@@ -247,6 +247,26 @@
     };
   }
 
+  /* Indice supplémentaire (mode solo) : pioche dans la banque du mot en cours
+     en excluant les indices déjà montrés (robots + extras déjà révélés). */
+  function extraClue(state, rng, already) {
+    const card = currentCard(state);
+    if (!card || !Array.isArray(card.c) || card.c.length === 0) return null;
+    rng = rng || Math.random;
+    const used = new Set(state.clues.map(function (c) { return c.normalized; }));
+    (already || []).forEach(function (c) { used.add(normalize(c)); });
+    const pool = card.c.filter(function (c) { return !used.has(normalize(c)); });
+    return pool.length ? pool[Math.floor(rng() * pool.length)] : null;
+  }
+
+  function extraCluesLeft(state, already) {
+    const card = currentCard(state);
+    if (!card || !Array.isArray(card.c)) return 0;
+    const used = new Set(state.clues.map(function (c) { return c.normalized; }));
+    (already || []).forEach(function (c) { used.add(normalize(c)); });
+    return card.c.filter(function (c) { return !used.has(normalize(c)); }).length;
+  }
+
   function serialize(state) {
     return JSON.stringify({
       mode: state.mode,
@@ -300,6 +320,8 @@
     guess: guess,
     pass: pass,
     botClues: botClues,
+    extraClue: extraClue,
+    extraCluesLeft: extraCluesLeft,
     makeRoomCode: makeRoomCode,
     CODE_ALPHABET: CODE_ALPHABET,
     publicState: publicState,

@@ -154,7 +154,7 @@
   }
 
   function newRoundUi() {
-    const u = { phase: G.mode === 'solo' ? 'solo-ready' : 'pass-guesser', queue: [], pos: 0, reveal: null, result: null };
+    const u = { phase: G.mode === 'solo' ? 'solo-ready' : 'pass-guesser', queue: [], pos: 0, reveal: null, result: null, extras: [] };
     if (G.mode === 'multi') {
       for (let i = 0; i < G.players.length; i++) {
         if (i === G.guesserIndex) continue;
@@ -350,6 +350,30 @@
       line.className = 'removed-line';
       line.textContent = n + ' doublon' + s + ' retiré' + s + '.';
       p.appendChild(line);
+    }
+    if (G.mode === 'solo') {
+      const left = E.extraCluesLeft(G, ui.extras);
+      if (ui.extras.length) {
+        const extraWrap = document.createElement('div');
+        extraWrap.className = 'clue-chips';
+        ui.extras.forEach(function (c) {
+          const s = document.createElement('span');
+          s.className = 'clue-chip extra';
+          s.textContent = c;
+          extraWrap.appendChild(s);
+        });
+        p.appendChild(extraWrap);
+      }
+      const hintBtn = document.createElement('button');
+      hintBtn.className = 'btn btn-secondary';
+      hintBtn.id = 'btn-extra';
+      hintBtn.textContent = '💡 Indice supplémentaire' + (left ? ' (' + left + ' restant' + (left > 1 ? 's' : '') + ')' : '');
+      hintBtn.disabled = left === 0;
+      hintBtn.addEventListener('click', function () {
+        const c = E.extraClue(G, Math.random, ui.extras);
+        if (c) { ui.extras.push(c); renderGame(); }
+      });
+      p.appendChild(hintBtn);
     }
     p.insertAdjacentHTML('beforeend',
       '<p style="margin-top:14px"><b>Une seule tentative.</b></p>' +

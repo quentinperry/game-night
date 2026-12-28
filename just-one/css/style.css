@@ -433,6 +433,7 @@ b, strong { font-weight: 600; }
 .clue-chips .clue-chip:nth-child(5) { animation-delay: .4s; }
 .clue-chips .clue-chip:nth-child(6) { animation-delay: .5s; }
 .clue-chips .clue-chip.clue-none { --pc: var(--bad); font-family: var(--font); font-weight: 600; font-size: 24px; background: var(--bad); color: #fff; }
+.clue-chips .clue-chip.extra { --pc: var(--violet); background: var(--violet); color: #fff; }
 .removed-line { color: var(--muted); font-size: 13.5px; margin: 0 0 10px; }
 .removed-line s { color: var(--bad); }
 

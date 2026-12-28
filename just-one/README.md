@@ -5,7 +5,7 @@ Version mobile (PWA statique, sans build ni dépendance) du jeu coopératif **Ju
 
 Trois façons de jouer, sans compte :
 
-- **Solo** : tu es toujours le devineur, 3 robots écrivent chacun un indice (sans annulation des doublons).
+- **Solo** : tu es toujours le devineur, 3 robots écrivent chacun un indice (sans annulation des doublons). Tu peux demander des **indices supplémentaires** (bouton 💡), dans la limite des indices disponibles pour le mot.
 - **Entre amis** : 2 à 7 joueurs sur le même appareil. L'appli indique à qui le passer.
 - **En ligne** : 2 à 7 joueurs, chacun sur son appareil. L'hôte crée un salon et partage un code de
   8 caractères. Les appareils se connectent en WebRTC direct ; la mise en relation passe par le
